@@ -1,38 +1,50 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
 	"time"
 
+	"nexus/internal/loadbalancer"
 	"nexus/internal/proxy"
 )
 
 func main() {
 	mux := http.NewServeMux()
 
-	userProxy, err := proxy.NewReverseProxy(
+	targets := []string{
 		"http://localhost:8081",
-		"/api",
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	orderProxy, err := proxy.NewReverseProxy(
 		"http://localhost:8082",
-		"/api",
-	)
-	if err != nil {
-		log.Fatal(err)
+		"http://localhost:8083",
 	}
 
-	mux.Handle("GET /api/users/{id}", userProxy)
-	mux.Handle("GET /api/orders/{id}", orderProxy)
+	var backends []*loadbalancer.Backend
+
+	for _, target := range targets {
+		reverseProxy, err := proxy.NewReverseProxy(target, "/api")
+
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		backend := loadbalancer.NewBackend(
+			target,
+			reverseProxy,
+			1,
+		)
+
+		backends = append(backends, backend)
+	}
+
+	lb := loadbalancer.NewRoundRobin(backends)
+
+	mux.Handle("GET /api/users/{id}", lb)
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+
 		json.NewEncoder(w).Encode(map[string]string{
 			"status":  "healthy",
 			"service": "nexus-gateway",
@@ -45,6 +57,15 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Println("Nexus API Gateway running on :8080")
+	log.Println("Nexus Gateway running on :8080")
 	log.Fatal(server.ListenAndServe())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go loadbalancer.StartHealthChecks(
+		ctx,
+		backends,
+		5*time.Second,
+	)
 }
