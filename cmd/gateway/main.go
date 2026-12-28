@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/loadbalancer"
 	"nexus/internal/middleware"
 	"nexus/internal/proxy"
@@ -17,15 +20,97 @@ import (
 
 func main() {
 
+	// ==========================================
 	// 1. Gateway configuration
-	port := flag.String("port", "8080", "Gateway port")
-	redisAddr := flag.String("redis", "localhost:6379", "Redis address")
+	// ==========================================
+
+	port := flag.String(
+		"port",
+		"8080",
+		"Gateway port",
+	)
+
+	redisAddr := flag.String(
+		"redis",
+		"localhost:6379",
+		"Redis address",
+	)
 
 	flag.Parse()
 
-	mux := http.NewServeMux()
+	// ==========================================
+	// 2. Initialize API key store
+	// ==========================================
 
-	// 2. Initialize Redis connection
+	keyStore := auth.NewMemoryStore()
+
+	freeHash := os.Getenv("NEXUS_FREE_KEY_HASH")
+
+	premiumHash := os.Getenv("NEXUS_PREMIUM_KEY_HASH")
+
+	// Validate configured API key hashes.
+	freeBytes, freeErr := hex.DecodeString(freeHash)
+
+	premiumBytes, premiumErr := hex.DecodeString(premiumHash)
+
+	if freeErr != nil ||
+		premiumErr != nil ||
+		len(freeBytes) != 32 ||
+		len(premiumBytes) != 32 {
+
+		log.Fatal(
+			"Valid NEXUS_FREE_KEY_HASH and " +
+				"NEXUS_PREMIUM_KEY_HASH must be configured",
+		)
+	}
+
+	freeHash = hex.EncodeToString(freeBytes)
+
+	premiumHash = hex.EncodeToString(premiumBytes)
+
+	if freeHash == premiumHash {
+		log.Fatal("Free and premium API keys must be different")
+	}
+
+	// ==========================================
+	// 3. Configure free and premium clients
+	// ==========================================
+
+	freeClient := auth.Client{
+		ID:         "client-001",
+		Name:       "Free Client",
+		Plan:       "free",
+		Active:     true,
+		Capacity:   10,
+		RefillRate: 2,
+		Permissions: []string{
+			"users:read",
+		},
+	}
+
+	premiumClient := auth.Client{
+		ID:         "client-002",
+		Name:       "Premium Client",
+		Plan:       "premium",
+		Active:     true,
+		Capacity:   100,
+		RefillRate: 20,
+		Permissions: []string{
+			"users:read",
+			"orders:read",
+		},
+	}
+
+	keyStore.AddClient(freeHash, freeClient)
+
+	keyStore.AddClient(premiumHash, premiumClient)
+
+	log.Println("API key store initialized")
+
+	// ==========================================
+	// 4. Initialize Redis connection
+	// ==========================================
+
 	redisClient, err := store.NewRedisClient(*redisAddr)
 
 	if err != nil {
@@ -36,18 +121,41 @@ func main() {
 
 	log.Println("Connected to Redis successfully")
 
-	// 3. Initialize distributed rate limiter
-	limiter, err := ratelimiter.NewTokenBucket(
-		redisClient,
-		10, // Bucket capacity
-		2,  // Refill rate per second
-	)
+	// ==========================================
+	// 5. Initialize rate limiting policies
+	// ==========================================
 
-	if err != nil {
-		log.Fatal("Rate limiter initialization failed: ", err)
+	limiters := make(map[string]ratelimiter.Limiter)
+
+	for _, client := range []auth.Client{
+		freeClient,
+		premiumClient,
+	} {
+
+		limiter, err := ratelimiter.NewTokenBucket(
+			redisClient,
+			client.Capacity,
+			client.RefillRate,
+		)
+
+		if err != nil {
+			log.Fatal("Rate limiter initialization failed: ", err)
+		}
+
+		limiters[client.Plan] = limiter
+
+		log.Printf(
+			"Rate limit policy: %s, capacity: %d, refill: %.2f/sec",
+			client.Plan,
+			client.Capacity,
+			client.RefillRate,
+		)
 	}
 
-	// 4. Configure backend instances
+	// ==========================================
+	// 6. Configure User Service backends
+	// ==========================================
+
 	targets := []string{
 		"http://localhost:8081",
 		"http://localhost:8082",
@@ -58,7 +166,10 @@ func main() {
 
 	var backends []*loadbalancer.Backend
 
-	// 5. Create reverse proxy for each backend
+	// ==========================================
+	// 7. Create reverse proxies
+	// ==========================================
+
 	for i, target := range targets {
 
 		reverseProxy, err := proxy.NewReverseProxy(
@@ -85,11 +196,20 @@ func main() {
 		)
 	}
 
-	// 6. Initialize Weighted Round Robin load balancer
+	// ==========================================
+	// 8. Initialize Weighted Round Robin
+	// ==========================================
+
 	lb := loadbalancer.NewWeightedRoundRobin(backends)
 
-	// 7. Start background health checks
-	ctx, cancel := context.WithCancel(context.Background())
+	// ==========================================
+	// 9. Start background health checks
+	// ==========================================
+
+	ctx, cancel := context.WithCancel(
+		context.Background(),
+	)
+
 	defer cancel()
 
 	go loadbalancer.StartHealthChecks(
@@ -98,13 +218,10 @@ func main() {
 		5*time.Second,
 	)
 
-	// 8. Register User Service route with rate limiting
-	mux.Handle(
-		"GET /api/users/{id}",
-		middleware.RateLimit(limiter, "users")(lb),
-	)
+	// ==========================================
+	// 10. Initialize Order Service reverse proxy
+	// ==========================================
 
-	// 9. Initialize Order Service reverse proxy
 	orderProxy, err := proxy.NewReverseProxy(
 		"http://localhost:8084",
 		"/api",
@@ -114,46 +231,12 @@ func main() {
 		log.Fatal("Order proxy initialization failed: ", err)
 	}
 
-	// 10. Register Order Service route with rate limiting
-	mux.Handle(
-		"GET /api/orders/{id}",
-		middleware.RateLimit(limiter, "orders")(orderProxy),
-	)
+	mux := newRouter(keyStore, limiters, lb, orderProxy)
 
-	// 11. Root endpoint
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	// ==========================================
+	// 11. Configure HTTP server
+	// ==========================================
 
-		w.Header().Set("Content-Type", "application/json")
-
-		json.NewEncoder(w).Encode(map[string]string{
-			"message": "Welcome to Nexus API Gateway",
-		})
-	})
-
-	// 12. Health check endpoint
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-
-		w.Header().Set("Content-Type", "application/json")
-
-		json.NewEncoder(w).Encode(map[string]string{
-			"status":    "healthy",
-			"service":   "nexus-gateway",
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
-		})
-	})
-
-	// 13. Version endpoint
-	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
-
-		w.Header().Set("Content-Type", "application/json")
-
-		json.NewEncoder(w).Encode(map[string]string{
-			"service": "nexus-gateway",
-			"version": "1.0.0",
-		})
-	})
-
-	// 14. Configure HTTP server
 	server := &http.Server{
 		Addr:              ":" + *port,
 		Handler:           mux,
@@ -161,12 +244,99 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	// 15. Start Nexus Gateway
+	// ==========================================
+	// 12. Start Nexus Gateway
+	// ==========================================
+
+	log.Println("========================================")
 	log.Printf("Nexus API Gateway running on port %s", *port)
+	log.Println("Authentication enabled")
+	log.Println("Authorization enabled")
+	log.Println("Distributed rate limiting enabled")
+	log.Println("========================================")
 
 	if err := server.ListenAndServe(); err != nil &&
 		err != http.ErrServerClosed {
 
 		log.Printf("Server error: %v", err)
 	}
+}
+
+func newRouter(keyStore auth.KeyStore, limiters map[string]ratelimiter.Limiter, users, orderProxy http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.Handle(
+		"GET /api/users/{id}",
+
+		middleware.Chain(
+			users,
+			middleware.Authenticate(keyStore),
+			middleware.Authorize("users:read"),
+			middleware.RateLimit(limiters, "users"),
+		),
+	)
+
+	mux.Handle(
+		"GET /api/orders/{id}",
+
+		middleware.Chain(
+			orderProxy,
+			middleware.Authenticate(keyStore),
+			middleware.Authorize("orders:read"),
+			middleware.RateLimit(limiters, "orders"),
+		),
+	)
+
+	mux.HandleFunc(
+		"GET /{$}",
+
+		func(w http.ResponseWriter, r *http.Request) {
+
+			w.Header().Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"message": "Welcome to Nexus API Gateway",
+			})
+		},
+	)
+
+	mux.HandleFunc(
+		"GET /health",
+
+		func(w http.ResponseWriter, r *http.Request) {
+
+			w.Header().Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"status":    "healthy",
+				"service":   "nexus-gateway",
+				"timestamp": time.Now().UTC().Format(time.RFC3339),
+			})
+		},
+	)
+
+	mux.HandleFunc(
+		"GET /version",
+
+		func(w http.ResponseWriter, r *http.Request) {
+
+			w.Header().Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"service": "nexus-gateway",
+				"version": "1.0.0",
+			})
+		},
+	)
+
+	return mux
 }

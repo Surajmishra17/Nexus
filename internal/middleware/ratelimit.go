@@ -2,18 +2,19 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"log"
-	"net"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/ratelimiter"
 )
 
+// RateLimit applies client-specific rate limiting.
 func RateLimit(
-	limiter ratelimiter.Limiter,
+	limiters map[string]ratelimiter.Limiter,
 	scope string,
 ) func(http.Handler) http.Handler {
 
@@ -22,68 +23,96 @@ func RateLimit(
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 
-				ip, _, err := net.SplitHostPort(
-					r.RemoteAddr,
+				// Retrieve authenticated client.
+				client, ok := auth.ClientFromContext(
+					r.Context(),
 				)
 
-				if err != nil {
-					ip = r.RemoteAddr
+				if !ok {
+					unauthorized(w)
+					return
 				}
 
-				key := scope + ":" + ip
+				// Select rate limiter based on subscription plan.
+				limiter, exists := limiters[client.Plan]
 
+				if !exists {
+
+					writeError(
+						w,
+						http.StatusServiceUnavailable,
+						"Rate limit policy unavailable",
+					)
+
+					return
+				}
+
+				// Generate a client-specific rate limit key.
+				key := scope + ":" + client.ID
+
+				// Prevent slow Redis operations from blocking requests.
 				ctx, cancel := context.WithTimeout(
 					r.Context(),
 					500*time.Millisecond,
 				)
 
 				result, err := limiter.Allow(ctx, key)
+
 				cancel()
 
 				if err != nil {
+
 					log.Printf("Rate limiter error: %v", err)
 
-					http.Error(
+					writeError(
 						w,
-						"Rate limiter unavailable",
 						http.StatusServiceUnavailable,
+						"Rate limiter unavailable",
 					)
+
 					return
 				}
+
+				// Add rate limiting information to response headers.
+				w.Header().Set(
+					"X-RateLimit-Limit",
+					strconv.Itoa(client.Capacity),
+				)
 
 				w.Header().Set(
 					"X-RateLimit-Remaining",
-					strconv.FormatInt(result.Remaining, 10),
+					strconv.FormatInt(
+						int64(result.Remaining),
+						10,
+					),
 				)
 
+				// Reject requests if no tokens are available.
 				if !result.Allowed {
+
+					retryAfter := int64(
+						math.Ceil(result.RetryAfter.Seconds()),
+					)
+
+					if retryAfter < 1 {
+						retryAfter = 1
+					}
 
 					w.Header().Set(
 						"Retry-After",
-						strconv.FormatInt(
-							int64(result.RetryAfter/time.Second),
-							10,
-						),
+						strconv.FormatInt(retryAfter, 10),
 					)
 
-					w.Header().Set(
-						"Content-Type",
-						"application/json",
-					)
-
-					w.WriteHeader(
+					writeError(
+						w,
 						http.StatusTooManyRequests,
-					)
-
-					json.NewEncoder(w).Encode(
-						map[string]string{
-							"error": "Rate limit exceeded",
-						},
+						"Rate limit exceeded",
 					)
 
 					return
 				}
 
+				// Forward the allowed request.
 				next.ServeHTTP(w, r)
 			},
 		)

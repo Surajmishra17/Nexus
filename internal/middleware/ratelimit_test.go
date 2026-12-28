@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"nexus/internal/auth"
 	"nexus/internal/ratelimiter"
 )
 
@@ -24,14 +25,26 @@ func (m mockLimiter) Allow(
 }
 
 func TestRateLimitMiddleware(t *testing.T) {
+	client := auth.Client{ID: "client-1", Plan: "free", Capacity: 10, Active: true}
 
 	tests := []struct {
 		name     string
+		client   *auth.Client
 		limiter  mockLimiter
 		expected int
 	}{
 		{
-			name: "Allowed request",
+			name:     "Missing authenticated client",
+			expected: http.StatusUnauthorized,
+		},
+		{
+			name:     "Missing rate limit policy",
+			client:   &auth.Client{ID: "client-2", Plan: "unknown", Active: true},
+			expected: http.StatusServiceUnavailable,
+		},
+		{
+			name:   "Allowed request",
+			client: &client,
 			limiter: mockLimiter{
 				result: ratelimiter.Result{
 					Allowed:   true,
@@ -41,7 +54,8 @@ func TestRateLimitMiddleware(t *testing.T) {
 			expected: http.StatusOK,
 		},
 		{
-			name: "Rate limit exceeded",
+			name:   "Rate limit exceeded",
+			client: &client,
 			limiter: mockLimiter{
 				result: ratelimiter.Result{
 					Allowed:    false,
@@ -51,7 +65,8 @@ func TestRateLimitMiddleware(t *testing.T) {
 			expected: http.StatusTooManyRequests,
 		},
 		{
-			name: "Redis unavailable",
+			name:   "Redis unavailable",
+			client: &client,
 			limiter: mockLimiter{
 				err: errors.New("Redis unavailable"),
 			},
@@ -72,7 +87,7 @@ func TestRateLimitMiddleware(t *testing.T) {
 			)
 
 			handler := RateLimit(
-				tt.limiter,
+				map[string]ratelimiter.Limiter{"free": tt.limiter},
 				"users",
 			)(next)
 
@@ -81,6 +96,10 @@ func TestRateLimitMiddleware(t *testing.T) {
 				"/api/users/123",
 				nil,
 			)
+
+			if tt.client != nil {
+				req = req.WithContext(auth.WithClient(req.Context(), *tt.client))
+			}
 
 			recorder := httptest.NewRecorder()
 

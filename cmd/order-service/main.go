@@ -21,6 +21,6 @@ func main() {
 		})
 	})
 
-	log.Println("Order service running on :8082")
-	log.Fatal(http.ListenAndServe(":8082", mux))
+	log.Println("Order service running on :8084")
+	log.Fatal(http.ListenAndServe(":8084", mux))
 }
