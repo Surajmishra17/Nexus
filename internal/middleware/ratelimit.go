@@ -18,6 +18,13 @@ func RateLimit(
 	scope string,
 ) func(http.Handler) http.Handler {
 
+	return RateLimitWith(scope, func(c auth.Client) (ratelimiter.Limiter, int) {
+		return limiters[c.Plan], c.Capacity
+	})
+}
+
+// RateLimitWith selects the bucket and its advertised capacity together.
+func RateLimitWith(scope string, policy func(auth.Client) (ratelimiter.Limiter, int)) Middleware {
 	return func(next http.Handler) http.Handler {
 
 		return http.HandlerFunc(
@@ -34,9 +41,9 @@ func RateLimit(
 				}
 
 				// Select rate limiter based on subscription plan.
-				limiter, exists := limiters[client.Plan]
+				limiter, capacity := policy(client)
 
-				if !exists {
+				if limiter == nil {
 
 					writeError(
 						w,
@@ -76,7 +83,7 @@ func RateLimit(
 				// Add rate limiting information to response headers.
 				w.Header().Set(
 					"X-RateLimit-Limit",
-					strconv.Itoa(client.Capacity),
+					strconv.Itoa(capacity),
 				)
 
 				w.Header().Set(

@@ -1,0 +1,56 @@
+package config
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Repository struct{ Pool *pgxpool.Pool }
+
+func (r Repository) Load(ctx context.Context) (Snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var s Snapshot
+	err := pgx.BeginTxFunc(ctx, r.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "SELECT id,name,capacity,refill_rate FROM plans ORDER BY id")
+		if err != nil {
+			return err
+		}
+		s.Plans, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Plan])
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `SELECT r.name,r.method,r.path_pattern,r.strip_prefix,m.name,r.algorithm,b.url,b.weight
+ FROM routes r JOIN permissions m ON m.id=r.permission_id
+ LEFT JOIN backends b ON b.route_id=r.id AND b.active
+ WHERE r.active ORDER BY r.id,b.id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var route Route
+			var target *string
+			var weight *int
+			if err := rows.Scan(&route.Name, &route.Method, &route.Path, &route.Prefix, &route.Permission, &route.Algorithm, &target, &weight); err != nil {
+				return err
+			}
+			if len(s.Routes) == 0 || s.Routes[len(s.Routes)-1].Name != route.Name {
+				s.Routes = append(s.Routes, route)
+			}
+			if target != nil {
+				last := &s.Routes[len(s.Routes)-1]
+				last.Backends = append(last.Backends, Backend{*target, *weight})
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("load configuration: %w", err)
+	}
+	return s, nil
+}

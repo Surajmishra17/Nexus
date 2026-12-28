@@ -1,6 +1,7 @@
 package auth
 
 type Client struct {
+	PlanID      int64
 	ID          string
 	Name        string
 	Plan        string

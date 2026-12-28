@@ -2,17 +2,24 @@
 
 Nexus routes requests to Go user and order services. It checks API keys and permissions, applies Redis token buckets per client and route group, and distributes user requests across healthy instances.
 
+Day 6 stores credentials, plans, permissions and routes in PostgreSQL 16. See the [Day 6 guide](docs/day6-postgresql.md) for diagrams, SQL changes, rollback precautions, two gateways and integration tests.
+
 ## Run locally with PowerShell
 
-Install Go 1.27.5 or later and Docker Desktop, or use an existing Redis 7 instance. Run the commands from the repository root. Use a trusted development machine because the HTTP servers bind to all interfaces.
+Install Go 1.27.5 or later and Docker Desktop, or use existing PostgreSQL 16 and Redis 7 instances. Run the commands from the repository root. Use a trusted development machine because the HTTP servers bind to all interfaces.
 
-### 1. Start Redis
+### 1. Start PostgreSQL and Redis
 
-Skip the Docker command if Redis is already running on port 6379.
+Skip each container command if that service exists. Use its existing password and database settings. The password prompt assumes a local development account.
 
 ```powershell
 go mod download
-docker run --name nexus-redis --rm -d -p 127.0.0.1:6379:6379 redis:7-alpine
+$secret = Read-Host 'Local PostgreSQL password' -AsSecureString
+$env:POSTGRES_PASSWORD = [Net.NetworkCredential]::new('', $secret).Password
+docker run --name nexus-postgres -d -p 127.0.0.1:5432:5432 -e POSTGRES_USER=nexus -e POSTGRES_DB=nexus -e POSTGRES_PASSWORD -v nexus-pgdata:/var/lib/postgresql/data postgres:16
+$env:DATABASE_URL = "postgres://nexus:$([Uri]::EscapeDataString($env:POSTGRES_PASSWORD))@127.0.0.1:5432/nexus?sslmode=disable"
+Remove-Item Env:POSTGRES_PASSWORD
+docker run --name nexus-redis -d -p 127.0.0.1:6379:6379 redis:7-alpine
 ```
 
 ### 2. Start the backends
@@ -30,9 +37,11 @@ The order service listens on **8084**. The three user instances have weights of 
 
 ### 3. Generate two keys and start the gateway
 
-Run this block in a new terminal. It captures the key generator output without printing the raw keys. Keep this terminal open for the requests below.
+Return to the terminal with DATABASE_URL after PostgreSQL is ready. For existing Day 5 hashes skip generation and run the migration and seed commands directly. It captures the key generator output without printing the raw keys. Keep this terminal open for the requests below.
 
 ```powershell
+go run ./cmd/migrate up
+go run ./cmd/migrate version
 function New-NexusCredential {
     $lines = go run ./cmd/keygen
     if ($LASTEXITCODE -ne 0) { throw "Key generation failed" }
@@ -46,6 +55,9 @@ $free = New-NexusCredential
 $premium = New-NexusCredential
 $env:NEXUS_FREE_KEY_HASH = $free.Hash
 $env:NEXUS_PREMIUM_KEY_HASH = $premium.Hash
+go run ./cmd/seed
+if ($LASTEXITCODE -ne 0) { throw "Seed failed" }
+Remove-Item Env:NEXUS_FREE_KEY_HASH, Env:NEXUS_PREMIUM_KEY_HASH
 Start-Process -FilePath go -ArgumentList 'run ./cmd/gateway -port 8080 -redis localhost:6379'
 ```
 
@@ -72,11 +84,14 @@ Missing or invalid keys return 401. Free clients requesting orders receive 403. 
 
 | Variable | Used by | Value |
 | --- | --- | --- |
-| `NEXUS_FREE_KEY_HASH` | Gateway, required | SHA-256 hash of the free key, encoded as 64 hexadecimal characters |
-| `NEXUS_PREMIUM_KEY_HASH` | Gateway, required | A different 64-character SHA-256 hash for the premium key |
+| `NEXUS_FREE_KEY_HASH` | Seed only | SHA-256 hash of the free key, encoded as 64 hexadecimal characters |
+| `NEXUS_PREMIUM_KEY_HASH` | Seed only | A different 64-character SHA-256 hash for the premium key |
+| `DATABASE_URL` | Gateway, seed, migrate | PostgreSQL connection URL |
+| `CONFIG_REFRESH_INTERVAL` | Gateway | Positive Go duration, default 10s |
+| `POSTGRES_TEST_URL` | Integration test | Separate database ending in _test |
 | `REDIS_TEST_ADDR` | Distributed limiter test, optional | Redis host and port, such as `localhost:6379` |
 
-Send the raw key in `X-API-Key`. Keep both keys private. The gateway reads hashes at startup and requires a reachable Redis instance. Its flags default to `-port 8080` and `-redis localhost:6379`.
+Send the raw key in `X-API-Key`. Keep both keys private. The gateway checks credentials in PostgreSQL on every authenticated request and requires reachable Redis. Gateway, migrate and seed load a local `.env` from the working directory. PowerShell variables take precedence. Its flags default to `-port 8080` and `-redis localhost:6379`.
 
 ## Run tests
 

@@ -87,3 +87,29 @@ func TestDistributedTokenBucket(t *testing.T) {
 		)
 	}
 }
+
+func TestCapacityChange(t *testing.T) {
+	addr := os.Getenv("REDIS_TEST_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_TEST_ADDR not configured")
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	key := fmt.Sprintf("test:resize:%d", time.Now().UnixNano())
+	defer client.Del(ctx, "nexus:ratelimit:"+key)
+	for _, step := range []struct {
+		capacity  int
+		remaining int64
+	}{{10, 9}, {4, 3}, {100, 2}} {
+		bucket, err := NewTokenBucket(client, step.capacity, 0.01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := bucket.Allow(ctx, key)
+		if err != nil || !result.Allowed || result.Remaining != step.remaining {
+			t.Fatal(step, result, err)
+		}
+	}
+}

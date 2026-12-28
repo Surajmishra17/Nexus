@@ -119,3 +119,24 @@ func TestRateLimitMiddleware(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotCapacity(t *testing.T) {
+	policy := func(c auth.Client) (ratelimiter.Limiter, int) {
+		if c.PlanID != 7 {
+			return nil, 0
+		}
+		return mockLimiter{result: ratelimiter.Result{Allowed: true, Remaining: 19}}, 20
+	}
+	h := RateLimitWith("users", policy)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	for _, id := range []int64{7, 8} {
+		req := httptest.NewRequest("GET", "/", nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req.WithContext(auth.WithClient(req.Context(), auth.Client{PlanID: id, Capacity: 50})))
+		if id == 7 && (w.Code != 200 || w.Header().Get("X-RateLimit-Limit") != "20" || w.Header().Get("X-RateLimit-Remaining") != "19") {
+			t.Fatal("header mismatch")
+		}
+		if id == 8 && w.Code != 503 {
+			t.Fatal("unknown plan allowed")
+		}
+	}
+}

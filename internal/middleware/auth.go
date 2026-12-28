@@ -71,7 +71,7 @@ func Authenticate(
 
 				if err != nil {
 
-					log.Printf("Authentication store error: %v", err)
+					log.Print("Authentication store unavailable")
 
 					writeError(
 						w,

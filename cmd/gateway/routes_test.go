@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"nexus/internal/auth"
+	"nexus/internal/config"
 	"nexus/internal/loadbalancer"
 	"nexus/internal/proxy"
 	"nexus/internal/ratelimiter"
+	"nexus/internal/router"
 )
 
 type testLimiter func(string) ratelimiter.Result
@@ -72,13 +74,15 @@ func TestGatewayRoutes(t *testing.T) {
 					return ratelimiter.Result{Allowed: tc.status != 429, RetryAfter: time.Second}
 				})
 			}
-			router := newRouter(store, limiters, users, orders)
+			mux := router.PublicMux()
+			router.Register(mux, config.Route{Name: "users", Method: "GET", Path: "/api/users/{id}", Permission: "users:read"}, users, store, func(c auth.Client) (ratelimiter.Limiter, int) { return limiters[c.Plan], c.Capacity })
+			router.Register(mux, config.Route{Name: "orders", Method: "GET", Path: "/api/orders/{id}", Permission: "orders:read"}, orders, store, func(c auth.Client) (ratelimiter.Limiter, int) { return limiters[c.Plan], c.Capacity })
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			if tc.key != "" {
 				req.Header.Set("X-API-Key", tc.key)
 			}
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, req)
+			mux.ServeHTTP(w, req)
 			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) || bucket != tc.bucket {
 				t.Fatalf("got %d %q bucket %q, want %d containing %q bucket %q", w.Code, w.Body.String(), bucket, tc.status, tc.body, tc.bucket)
 			}

@@ -13,7 +13,8 @@ func StartHealthChecks(
 	interval time.Duration,
 ) {
 	client := &http.Client{
-		Timeout: 2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       2 * time.Second,
 	}
 
 	check := func() {
@@ -39,6 +40,9 @@ func StartHealthChecks(
 				response.Body.Close()
 			}
 
+			if ctx.Err() != nil {
+				return
+			}
 			previous := backend.IsAlive()
 			backend.SetAlive(healthy)
 
