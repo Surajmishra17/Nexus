@@ -1,5 +1,7 @@
 package config
 
+import "nexus/internal/resilience"
+
 type Snapshot struct {
 	Plans  []Plan
 	Routes []Route
@@ -11,6 +13,8 @@ type Plan struct {
 	Refill   float64
 }
 type Route struct {
+	ID                                                int64
+	Policy                                            resilience.Policy
 	Name, Method, Path, Prefix, Permission, Algorithm string
 	Backends                                          []Backend
 }

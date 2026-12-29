@@ -4,6 +4,10 @@ Nexus routes requests to Go user and order services. It checks API keys and perm
 
 Day 6 stores credentials, plans, permissions and routes in PostgreSQL 16. See the [Day 6 guide](docs/day6-postgresql.md) for diagrams, SQL changes, rollback precautions, two gateways and integration tests.
 
+Day 7 adds per-backend circuit breakers, concurrency limits and safe failover. The [resilience guide](docs/day7-resilience.md) includes diagrams, the route policy reference, isolated failure simulations and interview practice. For an existing Day 6 installation, run `go run ./cmd/migrate up` and `go run ./cmd/migrate version` before starting the gateway. Expect version 3 with dirty=false. Keep existing keys and skip generation and seeding.
+
+Bodyless GET and HEAD requests can try up to three distinct healthy instances within six seconds. Each attempt has two seconds to receive headers. Orders use one direct instance with zero retries. The gateway checks /health on all instances including orders. Use `-fail-status=503` or `-delay=5s` on a local user-service instance to exercise failover.
+
 ## Run locally with PowerShell
 
 Install Go 1.27.5 or later and Docker Desktop, or use existing PostgreSQL 16 and Redis 7 instances. Run the commands from the repository root. Use a trusted development machine because the HTTP servers bind to all interfaces.

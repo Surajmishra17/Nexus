@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"nexus/internal/resilience"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,5 +92,55 @@ func TestGatewayRoutes(t *testing.T) {
 				t.Error("expected Retry-After: 1")
 			}
 		})
+	}
+}
+
+type countingStore struct{ calls int }
+
+func (s *countingStore) FindClient(context.Context, string) (auth.Client, error) {
+	s.calls++
+	return auth.Client{Active: true, ID: "test", Permissions: []string{"users:read"}}, nil
+}
+
+func TestFailoverChargesOnce(t *testing.T) {
+	p := resilience.Default()
+	p.AttemptTimeoutMS = 250
+	p.RetryBaseDelayMS = 1
+	var calls atomic.Int32
+	var bs []*loadbalancer.Backend
+	for i := range 3 {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Header.Get("X-API-Key") != "" || r.URL.RequestURI() != "/users/42?x=1" || r.Header.Get("X-Forwarded-For") == "spoof" {
+				t.Error("unsafe rewrite")
+			}
+			switch i {
+			case 0:
+				w.WriteHeader(503)
+			case 1:
+				<-r.Context().Done()
+			case 2:
+				fmt.Fprint(w, "healthy")
+			}
+		}))
+		t.Cleanup(server.Close)
+		b := loadbalancer.NewBackend(server.URL, nil, 1)
+		b.Breaker.Configure(p)
+		bs = append(bs, b)
+	}
+	h := proxy.NewRoute("users", "/api", p, bs, loadbalancer.NewWeightedRoundRobin(bs))
+	store := &countingStore{}
+	tokens := 0
+	mux := router.PublicMux()
+	router.Register(mux, config.Route{Name: "users", Method: "GET", Path: "/api/users/{id}", Permission: "users:read"}, h, store, func(auth.Client) (ratelimiter.Limiter, int) {
+		return testLimiter(func(string) ratelimiter.Result { tokens++; return ratelimiter.Result{Allowed: true} }), 10
+	})
+	req := httptest.NewRequest("GET", "/api/users/42?x=1", nil)
+	req.Header.Set("X-API-Key", strings.Repeat("x", 67))
+	req.Header.Set("X-Forwarded-For", "spoof")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 || w.Body.String() != "healthy" || store.calls != 1 || tokens != 1 || calls.Load() != 3 {
+		t.Fatal(w.Code, w.Body, store.calls, tokens, calls.Load())
 	}
 }

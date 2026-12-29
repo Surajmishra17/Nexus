@@ -71,7 +71,7 @@ func TestPostgres(t *testing.T) {
 	if !errors.Is(m.Up(), migrate.ErrNoChange) {
 		t.Fatal("repeated migration")
 	}
-	if v, dirty, err := m.Version(); v != 2 || dirty || err != nil {
+	if v, dirty, err := m.Version(); v != 3 || dirty || err != nil {
 		t.Fatal(v, dirty, err)
 	}
 	a, b, c := auth.HashAPIKey("a"), auth.HashAPIKey("b"), auth.HashAPIKey("c")
@@ -150,6 +150,18 @@ func TestPostgres(t *testing.T) {
 		if r.Name == "users" && len(r.Backends) != 3 {
 			t.Fatal("missing users")
 		}
+	}
+	for _, r := range s.Routes {
+		if r.Policy.FailureThreshold != 5 || (r.Name == "orders" && r.Policy.MaxRetries != 0) {
+			t.Fatal(r.Policy)
+		}
+	}
+	exec("UPDATE routes SET failure_threshold=7")
+	if load().Routes[0].Policy.FailureThreshold != 7 {
+		t.Fatal("policy not loaded")
+	}
+	if _, err := db.Exec(ctx, "UPDATE routes SET total_timeout_ms=1"); err == nil {
+		t.Fatal("invalid timeout accepted")
 	}
 	exec("UPDATE backends SET active=false")
 	for _, r := range load().Routes {

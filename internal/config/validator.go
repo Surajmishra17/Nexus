@@ -39,6 +39,9 @@ func Validate(s Snapshot) error {
 }
 
 func validateRoute(mux *http.ServeMux, r Route) error {
+	if !r.Policy.Valid() {
+		return errors.New("invalid resilience policy")
+	}
 	switch r.Method {
 	case "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS":
 	default:

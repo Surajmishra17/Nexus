@@ -6,12 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"nexus/internal/resilience"
 	"sync"
 	"testing"
 )
 
 func fixture() Snapshot {
-	return Snapshot{[]Plan{{1, "free", 10, 2}}, []Route{{"users", "GET", "/api/users/{id}", "/api", "users:read", "round_robin", []Backend{{"http://localhost:8081", 1}}}}}
+	return Snapshot{[]Plan{{1, "free", 10, 2}}, []Route{{1, resilience.Default(), "users", "GET", "/api/users/{id}", "/api", "users:read", "round_robin", []Backend{{"http://localhost:8081", 1}}}}}
 }
 
 func TestValidation(t *testing.T) {
@@ -43,6 +44,7 @@ func TestValidation(t *testing.T) {
 		reject(s)
 	}
 	for _, change := range []func(*Route){
+		func(r *Route) { r.Policy.AttemptTimeoutMS = 7000 },
 		func(r *Route) { r.Algorithm = "random" },
 		func(r *Route) { r.Method = "BAD" },
 		func(r *Route) { r.Path = "/api/{x}/{x}" },

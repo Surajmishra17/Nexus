@@ -13,6 +13,7 @@ import (
 
 	"nexus/internal/auth"
 	"nexus/internal/config"
+	"nexus/internal/resilience"
 )
 
 type unavailable struct{}
@@ -80,5 +81,55 @@ func TestPoolLifecycle(t *testing.T) {
 	old.backends[0].SetAlive(true)
 	if status(empty) != 503 || status(old) != 200 {
 		t.Fatal("disabled backend leaked or old snapshot broken")
+	}
+}
+func TestPolicyReload(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	b := New(t.Context(), auth.NewMemoryStore(), &redis.Client{})
+	defer b.Close()
+	policy := resilience.Default()
+	route := config.Route{ID: 1, Name: "users", Method: "GET", Path: "/api/users/{id}", Prefix: "/api", Permission: "users:read", Algorithm: "round_robin"}
+	m := config.NewManager(func(context.Context) (config.Snapshot, error) {
+		route.Policy = policy
+		route.Backends = []config.Backend{{URL: server.URL, Weight: 1}}
+		return config.Snapshot{Routes: []config.Route{route}}, nil
+	}, b.Build)
+	refresh := func() *pool {
+		if err := m.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return b.pools["users"]
+	}
+	old := refresh()
+	br := old.backends[0].Breaker
+	slot := br.Acquire()
+	defer slot.Release()
+	slot.Record(resilience.Failure)
+	policy.MaxConcurrentRequests = 1
+	next := refresh()
+	if next == old || next.selector != old.selector || next.backends[0].Breaker != br || br.Available() || br.Snapshot().Failures != 1 {
+		t.Fatal("lost live state")
+	}
+	policy.FailureThreshold = 0
+	if m.Refresh(t.Context()) == nil || b.pools["users"] != next {
+		t.Fatal("invalid policy published")
+	}
+	policy.FailureThreshold = 1
+	route.Policy = policy
+	// Exercise a remove/re-enable cycle while the original stream still holds capacity.
+	if _, err := b.Build(config.Snapshot{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.Build(config.Snapshot{Routes: []config.Route{route}}); err != nil {
+		t.Fatal(err)
+	}
+	if b.pools["users"].backends[0].Breaker != br {
+		t.Fatal("second allowance on reactivation")
+	}
+	route.ID++
+	if refresh().backends[0].Breaker == br {
+		t.Fatal("identity reused")
 	}
 }

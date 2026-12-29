@@ -18,7 +18,9 @@ func NewRoundRobin(backends []*Backend) *RoundRobin {
 	}
 }
 
-func (rr *RoundRobin) NextBackend() *Backend {
+func (rr *RoundRobin) NextBackend() *Backend { return rr.Select(nil) }
+
+func (rr *RoundRobin) Select(excluded map[*Backend]bool) *Backend {
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
 
@@ -31,7 +33,7 @@ func (rr *RoundRobin) NextBackend() *Backend {
 
 		backend := rr.backends[index]
 
-		if backend.IsAlive() {
+		if !excluded[backend] && backend.Eligible() {
 			return backend
 		}
 	}

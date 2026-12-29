@@ -1,0 +1,10 @@
+ALTER TABLE routes
+ DROP COLUMN max_retries,
+ DROP COLUMN retry_base_delay_ms,
+ DROP COLUMN retry_max_delay_ms,
+ DROP COLUMN attempt_timeout_ms,
+ DROP COLUMN total_timeout_ms,
+ DROP COLUMN failure_threshold,
+ DROP COLUMN success_threshold,
+ DROP COLUMN open_timeout_ms,
+ DROP COLUMN max_concurrent_requests;

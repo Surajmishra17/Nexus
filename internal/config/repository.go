@@ -24,7 +24,16 @@ func (r Repository) Load(ctx context.Context) (Snapshot, error) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT r.name,r.method,r.path_pattern,r.strip_prefix,m.name,r.algorithm,b.url,b.weight
+		rows, err = tx.Query(ctx, `SELECT r.id,r.max_retries,
+ r.retry_base_delay_ms,
+ r.retry_max_delay_ms,
+ r.attempt_timeout_ms,
+ r.total_timeout_ms,
+ r.failure_threshold,
+ r.success_threshold,
+ r.open_timeout_ms,
+ r.max_concurrent_requests,
+ r.name,r.method,r.path_pattern,r.strip_prefix,m.name,r.algorithm,b.url,b.weight
  FROM routes r JOIN permissions m ON m.id=r.permission_id
  LEFT JOIN backends b ON b.route_id=r.id AND b.active
  WHERE r.active ORDER BY r.id,b.id`)
@@ -36,7 +45,17 @@ func (r Repository) Load(ctx context.Context) (Snapshot, error) {
 			var route Route
 			var target *string
 			var weight *int
-			if err := rows.Scan(&route.Name, &route.Method, &route.Path, &route.Prefix, &route.Permission, &route.Algorithm, &target, &weight); err != nil {
+			p := &route.Policy
+			if err := rows.Scan(&route.ID, &p.MaxRetries,
+				&p.RetryBaseDelayMS,
+				&p.RetryMaxDelayMS,
+				&p.AttemptTimeoutMS,
+				&p.TotalTimeoutMS,
+				&p.FailureThreshold,
+				&p.SuccessThreshold,
+				&p.OpenTimeoutMS,
+				&p.MaxConcurrentRequests,
+				&route.Name, &route.Method, &route.Path, &route.Prefix, &route.Permission, &route.Algorithm, &target, &weight); err != nil {
 				return err
 			}
 			if len(s.Routes) == 0 || s.Routes[len(s.Routes)-1].Name != route.Name {

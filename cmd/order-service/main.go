@@ -21,6 +21,8 @@ func main() {
 		})
 	})
 
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("OK")) })
+
 	log.Println("Order service running on :8084")
 	log.Fatal(http.ListenAndServe(":8084", mux))
 }

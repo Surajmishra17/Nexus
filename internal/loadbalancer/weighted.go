@@ -18,7 +18,9 @@ func NewWeightedRoundRobin(backends []*Backend) *WeightedRoundRobin {
 	}
 }
 
-func (wrr *WeightedRoundRobin) NextBackend() *Backend {
+func (wrr *WeightedRoundRobin) NextBackend() *Backend { return wrr.Select(nil) }
+
+func (wrr *WeightedRoundRobin) Select(excluded map[*Backend]bool) *Backend {
 	wrr.mu.Lock()
 	defer wrr.mu.Unlock()
 
@@ -26,7 +28,10 @@ func (wrr *WeightedRoundRobin) NextBackend() *Backend {
 	selected := -1
 
 	for i, backend := range wrr.backends {
-		if !backend.IsAlive() || backend.Weight <= 0 {
+		if excluded[backend] {
+			continue
+		}
+		if !backend.Eligible() || backend.Weight <= 0 {
 			wrr.current[i] = 0
 			continue
 		}
