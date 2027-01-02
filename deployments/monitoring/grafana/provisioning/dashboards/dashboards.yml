@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Nexus
+    type: file
+    folder: Nexus
+    options:
+      path: /etc/nexus

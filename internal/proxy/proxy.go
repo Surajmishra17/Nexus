@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"nexus/internal/loadbalancer"
+	obs "nexus/internal/observability"
 	"nexus/internal/resilience"
 )
 
@@ -31,6 +32,9 @@ func NewRoute(name, prefix string, p resilience.Policy, backends []*loadbalancer
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			r := pr.Out
+			if x := obs.From(r.Context()); x != nil {
+				r.Header.Set("X-Request-ID", x.ID)
+			}
 			r.Header.Del("X-API-Key")
 			r.Trailer.Del("X-API-Key")
 			pr.SetXForwarded()
@@ -40,7 +44,8 @@ func NewRoute(name, prefix string, p resilience.Policy, backends []*loadbalancer
 				r.URL.Path = "/"
 			}
 		},
-		Transport: &transport{route: name, policy: p, selector: selector, targets: targets, base: shared, delay: p.Delay},
+		ModifyResponse: func(resp *http.Response) error { resp.Header.Del("X-Request-ID"); return nil },
+		Transport:      &transport{route: name, policy: p, selector: selector, targets: targets, base: shared, delay: p.Delay},
 		// Suppress raw transport errors (which may contain sensitive URLs).
 		ErrorLog: log.New(io.Discard, "", 0),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

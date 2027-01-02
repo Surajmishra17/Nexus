@@ -2,7 +2,7 @@ package loadbalancer
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -43,15 +43,22 @@ func StartHealthChecks(
 			if ctx.Err() != nil {
 				return
 			}
+			if stats := backend.Breaker.Stats; stats != nil {
+				result := "unhealthy"
+				if healthy {
+					result = "healthy"
+				}
+				stats.Checks.WithLabelValues(result).Inc()
+			}
 			previous := backend.IsAlive()
 			backend.SetAlive(healthy)
 
 			if previous != healthy {
-				log.Printf(
-					"Backend %s health changed: %t",
-					backend.URL,
-					healthy,
-				)
+				id := "direct"
+				if stats := backend.Breaker.Stats; stats != nil {
+					id = stats.ID
+				}
+				slog.Info("backend health changed", "event", "health_change", "backend_id", id, "healthy", healthy)
 			}
 		}
 	}

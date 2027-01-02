@@ -3,12 +3,14 @@ package config
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	obs "nexus/internal/observability"
 )
 
 type published struct {
@@ -18,6 +20,7 @@ type published struct {
 type Manager struct {
 	load    func(context.Context) (Snapshot, error)
 	build   func(Snapshot) (http.Handler, error)
+	Metrics *obs.Metrics
 	current atomic.Pointer[published]
 	mu      sync.Mutex
 }
@@ -29,14 +32,29 @@ func NewManager(load func(context.Context) (Snapshot, error), build func(Snapsho
 func (m *Manager) Refresh(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	result := "error"
+	defer func() {
+		if m.Metrics != nil {
+			m.Metrics.Reload.WithLabelValues(result).Inc()
+			if result == "success" || result == "unchanged" {
+				m.Metrics.LastSuccess.SetToCurrentTime()
+			}
+		}
+	}()
+	start := time.Now()
 	s, err := m.load(ctx)
+	if m.Metrics != nil {
+		m.Metrics.Postgres.Observe("refresh_configuration", start, err)
+	}
 	if err != nil {
 		return errors.New("configuration query failed, check PostgreSQL and migrations")
 	}
 	if old := m.current.Load(); old != nil && reflect.DeepEqual(old.config, s) {
+		result = "unchanged"
 		return nil
 	}
 	if err := Validate(s); err != nil {
+		result = "invalid"
 		return err
 	}
 	h, err := m.build(s)
@@ -44,7 +62,8 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		return err
 	}
 	m.current.Store(&published{s, h})
-	log.Printf("Published %d routes and %d plans", len(s.Routes), len(s.Plans))
+	result = "success"
+	slog.Info("configuration published", "event", "config_reload", "routes", len(s.Routes), "plans", len(s.Plans))
 	return nil
 }
 
@@ -66,7 +85,7 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			if err := m.Refresh(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("Keeping previous configuration: %v", err)
+				slog.Warn("keeping previous configuration", "event", "config_reload", "reason", err)
 			}
 		}
 	}

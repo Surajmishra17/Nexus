@@ -1,0 +1,20 @@
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+tests:
+  - interval: 5s
+    input_series:
+      - series: 'nexus_route_available_backends{job="nexus-gateway",instance="one",route="users"}'
+        values: '0x7 1'
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: NexusAllBackendsUnavailable
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: NexusAllBackendsUnavailable
+        exp_alerts:
+          - exp_labels: {job: nexus-gateway, instance: one, route: users, severity: critical}
+            exp_annotations:
+              summary: "one · No eligible target on users. Check health, gates and capacity."
+      - eval_time: 40s
+        alertname: NexusAllBackendsUnavailable
+        exp_alerts: []

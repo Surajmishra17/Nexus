@@ -1,5 +1,17 @@
 # Nexus API Gateway
 
+Day 8 adds [observability and a Windows demo guide](docs/day8-observability.md). The gateway serves Prometheus metrics separately at http://127.0.0.1:2112/metrics and writes JSON logs with a fresh X-Request-ID for each request. Give a second gateway its own listener with `-metrics-addr 127.0.0.1:2113`.
+
+After starting the services below, use a separate PowerShell terminal to start the optional monitoring stack.
+
+```powershell
+$env:GRAFANA_ADMIN_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Local Grafana password' -AsSecureString)).Password
+docker compose -f deployments/monitoring/compose.yaml up -d
+.\scripts\monitoring-smoke-test.ps1
+```
+
+Check [Prometheus targets](http://127.0.0.1:9090/targets) and the [Grafana dashboard](http://127.0.0.1:3001/d/nexus-overview) with user `admin`. If Docker Desktop cannot reach loopback, follow the [private listener instructions](docs/day8-observability.md#monitoring) before changing the bind address. Stop with `docker compose -f deployments/monitoring/compose.yaml stop`.
+
 Nexus routes requests to Go user and order services. It checks API keys and permissions, applies Redis token buckets per client and route group, and distributes user requests across healthy instances.
 
 Day 6 stores credentials, plans, permissions and routes in PostgreSQL 16. See the [Day 6 guide](docs/day6-postgresql.md) for diagrams, SQL changes, rollback precautions, two gateways and integration tests.
@@ -88,6 +100,10 @@ Missing or invalid keys return 401. Free clients requesting orders receive 403. 
 
 | Variable | Used by | Value |
 | --- | --- | --- |
+| `METRICS_ENABLED` | Gateway | Default true |
+| `METRICS_ADDR` | Gateway | Default 127.0.0.1:2112 |
+| `LOG_LEVEL` | Gateway | debug, info (default), warn or error |
+| `GRAFANA_ADMIN_PASSWORD` | Monitoring Compose | Required local bootstrap password |
 | `NEXUS_FREE_KEY_HASH` | Seed only | SHA-256 hash of the free key, encoded as 64 hexadecimal characters |
 | `NEXUS_PREMIUM_KEY_HASH` | Seed only | A different 64-character SHA-256 hash for the premium key |
 | `DATABASE_URL` | Gateway, seed, migrate | PostgreSQL connection URL |

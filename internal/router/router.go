@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sync"
 	"time"
@@ -15,12 +16,14 @@ import (
 	"nexus/internal/config"
 	"nexus/internal/loadbalancer"
 	"nexus/internal/middleware"
+	obs "nexus/internal/observability"
 	"nexus/internal/proxy"
 	"nexus/internal/ratelimiter"
 	"nexus/internal/resilience"
 )
 
 type pool struct {
+	stats    *obs.Route
 	route    config.Route
 	handler  http.Handler
 	backends []*loadbalancer.Backend
@@ -36,6 +39,7 @@ type identity struct {
 
 type Builder struct {
 	// Old snapshots or open response bodies can outlive removal and reactivation.
+	Metrics *obs.Metrics
 	gates   map[identity]weak.Pointer[resilience.CircuitBreaker]
 	ctx     context.Context
 	store   auth.KeyStore
@@ -57,7 +61,11 @@ func (b *Builder) Close() {
 }
 
 func Register(mux *http.ServeMux, r config.Route, h http.Handler, store auth.KeyStore, policy func(auth.Client) (ratelimiter.Limiter, int)) {
-	mux.Handle(r.Method+" "+r.Path, middleware.Chain(h, middleware.Authenticate(store), middleware.Authorize(r.Permission), middleware.RateLimitWith(r.Name, policy)))
+	register(mux, r, h, store, policy, nil)
+}
+
+func register(mux *http.ServeMux, r config.Route, h http.Handler, store auth.KeyStore, policy func(auth.Client) (ratelimiter.Limiter, int), stats *obs.Route) {
+	mux.Handle(r.Method+" "+r.Path, obs.Bind(stats, middleware.Chain(h, middleware.Authenticate(store), middleware.Authorize(r.Permission), middleware.RateLimitWith(r.Name, policy))))
 }
 
 // Build receives validated snapshots serially from Manager.
@@ -94,7 +102,7 @@ func (b *Builder) Build(s config.Snapshot) (http.Handler, error) {
 			p = b.makePool(r, p)
 		}
 		next[r.Name] = p
-		Register(mux, r, p.handler, b.store, selectPolicy)
+		register(mux, r, p.handler, b.store, selectPolicy, p.stats)
 	}
 
 	// Stop obsolete checks before starting a replacement on shared state.
@@ -122,12 +130,33 @@ func (b *Builder) Build(s config.Snapshot) (http.Handler, error) {
 			}
 		})
 	}
+	if b.Metrics != nil {
+		routes := map[*obs.Route][]obs.Target{}
+		for _, p := range next {
+			routes[p.stats] = nil
+			for _, b := range p.backends {
+				routes[p.stats] = append(routes[p.stats], obs.Target{Stats: b.Breaker.Stats, Weight: b.Weight, Read: func() obs.State { return b.Breaker.Observe(b.IsAlive()) }})
+			}
+		}
+		b.Metrics.Publish(routes)
+	}
 	b.pools = next
 	return mux, nil
 }
 
 func (builder *Builder) makePool(r config.Route, old *pool) *pool {
 	p := &pool{route: r}
+	if builder.Metrics != nil {
+		if old != nil && old.route.ID == r.ID {
+			p.stats = old.stats
+		} else {
+			name := r.Name
+			if name == "unmatched" {
+				name = "route:unmatched"
+			}
+			p.stats = obs.NewRoute(name)
+		}
+	}
 	prior := map[string]*loadbalancer.Runtime{}
 	if old != nil && old.route.ID == r.ID {
 		for _, b := range old.backends {
@@ -146,7 +175,13 @@ func (builder *Builder) makePool(r config.Route, old *pool) *pool {
 				key := identity{r.ID, target.URL}
 				b.Breaker = builder.gates[key].Value()
 				if b.Breaker == nil {
-					b.Breaker = resilience.New(r.Policy, r.Name, target.URL)
+					u, _ := url.Parse(target.URL)
+					host := map[string]string{"localhost": "local", "127.0.0.1": "v4", "::1": "v6"}[u.Hostname()]
+					id := u.Scheme + "-" + host + "-" + u.Port()
+					b.Breaker = resilience.New(r.Policy, r.Name, id)
+					if builder.Metrics != nil {
+						b.Breaker.Stats = obs.NewBackend(id)
+					}
 					builder.gates[key] = weak.Make(b.Breaker)
 				}
 				b.SetAlive(false)

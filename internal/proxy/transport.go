@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"nexus/internal/loadbalancer"
+	obs "nexus/internal/observability"
 	"nexus/internal/resilience"
 )
 
@@ -79,6 +80,11 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	end := time.Now().Add(time.Duration(t.policy.TotalTimeoutMS) * time.Millisecond)
 	used := make(map[*loadbalancer.Backend]bool)
 	retry := resilience.Replayable(r)
+	x := obs.From(ctx)
+	reason, id := "", ""
+	if x != nil {
+		id = x.ID
+	}
 	var resp *http.Response
 	var err error
 	for attempt := 1; ; attempt++ {
@@ -100,7 +106,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 				r.Body.Close()
 			}
 			if shouldLog(&t.lastUnavailable, 5) {
-				slog.Warn("no eligible backend", "event", "unavailable", "route", t.route)
+				slog.Warn("no eligible backend", "event", "unavailable", "request_id", id, "route", t.route)
 			}
 			return nil, errUnavailable
 		}
@@ -118,12 +124,35 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		target := t.targets[b]
 		var informational atomic.Bool
+		if attempt > 1 && x != nil {
+			x.Route.Retries.WithLabelValues(reason).Inc()
+		}
 		resp, err = t.send(r, target, budget, permit, &informational)
 		status := 0
 		if resp != nil {
 			status = resp.StatusCode
+			if status == http.StatusSwitchingProtocols && x != nil {
+				x.Upgraded = true
+			}
 		}
 		result := resilience.Classify(ctx.Err(), status, err)
+		reason = result.Reason
+		backendID := "direct"
+		if stats := b.Breaker.Stats; stats != nil {
+			backendID = stats.ID
+			stats.Time.Observe(time.Since(start).Seconds())
+			outcome := reason
+			if status >= 500 && reason == "response" {
+				outcome = "server_error"
+			}
+			stats.Attempts.WithLabelValues(outcome).Inc()
+			if reason == "timeout" {
+				stats.Timeouts.Inc()
+			}
+		}
+		if attempt > 1 && x != nil && result.Result == resilience.Success && status >= 200 && status < 400 {
+			x.Route.Recovered.Inc()
+		}
 		permit.Record(result.Result)
 		if err != nil {
 			permit.Release()
@@ -138,7 +167,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 			err = errTimeout
 		}
 		if result.Result != resilience.Success && shouldLog(&t.lastFailure, 1) {
-			slog.Warn("upstream attempt", "event", "upstream_failure", "route", t.route, "backend_id", target.Host, "attempt", attempt, "reason", result.Reason, "status", status, "duration_ms", time.Since(start).Milliseconds())
+			slog.Warn("upstream attempt", "event", "upstream_failure", "route", t.route, "request_id", id, "backend_id", backendID, "attempt", attempt, "reason", result.Reason, "status", status, "duration_ms", time.Since(start).Milliseconds())
 		}
 		if informational.Load() || !retry || !result.Retry || attempt > t.policy.MaxRetries || !t.alternative(used) {
 			return resp, err
@@ -148,7 +177,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return resp, err
 		}
 		if shouldLog(&t.lastRetry, 1) {
-			slog.Info("retry scheduled", "event", "retry", "route", t.route, "attempt", attempt+1, "backoff", delay)
+			slog.Info("retry scheduled", "event", "retry", "request_id", id, "route", t.route, "attempt", attempt+1, "backoff", delay)
 		}
 		if waitErr := resilience.Wait(ctx, delay); waitErr != nil {
 			if resp != nil {
@@ -208,6 +237,7 @@ func (b *heldBody) Read(buf []byte) (int, error) {
 	}
 	return n, err
 }
+
 func (b *heldBody) Close() error {
 	b.once.Do(func() { b.err = b.ReadCloser.Close(); b.finish() })
 	return b.err

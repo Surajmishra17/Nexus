@@ -33,7 +33,7 @@ func (rr *RoundRobin) Select(excluded map[*Backend]bool) *Backend {
 
 		backend := rr.backends[index]
 
-		if !excluded[backend] && backend.Eligible() {
+		if !excluded[backend] && backend.IsAlive() && backend.Breaker.Selectable() {
 			return backend
 		}
 	}

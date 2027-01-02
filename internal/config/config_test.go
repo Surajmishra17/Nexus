@@ -6,9 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"nexus/internal/resilience"
 	"sync"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	obs "nexus/internal/observability"
+	"nexus/internal/resilience"
 )
 
 func fixture() Snapshot {
@@ -86,8 +90,13 @@ func TestRefresh(t *testing.T) {
 		m.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 		return w.Code
 	}
+	m.Metrics = obs.New(nil)
 	if request() != 503 || m.Refresh(ctx) != nil || m.Refresh(ctx) != nil || builds != 1 {
 		t.Fatal("initial or redundant build")
+	}
+	m.Metrics.LastSuccess.Set(0)
+	if m.Refresh(ctx) != nil || testutil.ToFloat64(m.Metrics.LastSuccess) == 0 || testutil.ToFloat64(m.Metrics.Reload.WithLabelValues("unchanged")) != 2 {
+		t.Fatal("unchanged timestamp")
 	}
 	failure = errors.New("offline")
 	if m.Refresh(ctx) == nil || request() != 210 {
@@ -100,6 +109,9 @@ func TestRefresh(t *testing.T) {
 		if m.Refresh(ctx) == nil || request() != 210 {
 			t.Fatal("published failed replacement")
 		}
+	}
+	if testutil.ToFloat64(m.Metrics.Reload.WithLabelValues("invalid")) != 1 {
+		t.Fatal("invalid reload")
 	}
 	var wg sync.WaitGroup
 	for range 8 {

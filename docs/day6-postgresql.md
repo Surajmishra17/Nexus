@@ -187,10 +187,10 @@ go run ./cmd/user-service -port=8082
 go run ./cmd/user-service -port=8083
 go run ./cmd/order-service
 Start-Process go -ArgumentList 'run ./cmd/gateway -port=8080 -redis localhost:6379'
-Start-Process go -ArgumentList 'run ./cmd/gateway -port=8090 -redis localhost:6379'
+Start-Process go -ArgumentList 'run ./cmd/gateway -port=8090 -redis localhost:6379 -metrics-addr=127.0.0.1:2113'
 ```
 
-Equivalent foreground commands in configured terminals are `go run ./cmd/gateway -port=8080` and `go run ./cmd/gateway -port=8090`. Stop each with Ctrl+C.
+Equivalent foreground commands in configured terminals are `go run ./cmd/gateway -port=8080` and `go run ./cmd/gateway -port=8090 -metrics-addr=127.0.0.1:2113`. Day 8 gives each instance a separate metrics listener. Stop each with Ctrl+C.
 
 ### Manual checks
 

@@ -23,7 +23,7 @@ func LoadEnv() error {
 		}
 		key = strings.TrimSpace(key)
 		switch key {
-		case "DATABASE_URL", "CONFIG_REFRESH_INTERVAL", "NEXUS_FREE_KEY_HASH", "NEXUS_PREMIUM_KEY_HASH":
+		case "METRICS_ENABLED", "METRICS_ADDR", "LOG_LEVEL", "DATABASE_URL", "CONFIG_REFRESH_INTERVAL", "NEXUS_FREE_KEY_HASH", "NEXUS_PREMIUM_KEY_HASH":
 		default:
 			continue
 		}

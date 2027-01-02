@@ -1,0 +1,63 @@
+groups:
+  - name: nexus
+    rules:
+      - alert: NexusGatewayDown
+        expr: up{job="nexus-gateway"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} · Metrics target unreachable. Check listener and Docker networking."
+      - alert: NexusHighErrorRate
+        expr: sum by(instance) (rate(nexus_http_requests_total{status=~"5..",job="nexus-gateway"}[2m])) / sum by(instance) (rate(nexus_http_requests_total{job="nexus-gateway"}[2m])) > 0.05 and sum by(instance) (rate(nexus_http_requests_total{job="nexus-gateway"}[2m])) >= 1
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} · Over 5% client responses are 5xx. Inspect attempt outcomes."
+      - alert: NexusHighP95Latency
+        expr: histogram_quantile(0.95, sum by(instance,le) (rate(nexus_http_request_duration_seconds_bucket{job="nexus-gateway"}[2m]))) > 0.5 and sum by(instance) (rate(nexus_http_requests_total{job="nexus-gateway"}[2m])) >= 1
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · P95 exceeds 500 ms. Compare upstream and store latency."
+      - alert: NexusBackendDown
+        expr: nexus_backend_healthy{job="nexus-gateway"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · Health probe failing for {{ $labels.route }} / {{ $labels.backend }}."
+      - alert: NexusAllBackendsUnavailable
+        expr: nexus_route_available_backends{job="nexus-gateway"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} · No eligible target on {{ $labels.route }}. Check health, gates and capacity."
+      - alert: NexusCircuitBreakerOpen
+        expr: nexus_circuit_breaker_state{job="nexus-gateway"} == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · Circuit still open on {{ $labels.route }} / {{ $labels.backend }}. Check probe traffic."
+      - alert: NexusPostgresPoolSaturation
+        expr: nexus_postgres_pool_acquired_connections{job="nexus-gateway"} / nexus_postgres_pool_max_connections{job="nexus-gateway"} > 0.85
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · Pool above 85% utilization. Check slow queries."
+      - alert: NexusRedisOperationFailures
+        expr: increase(nexus_redis_operations_total{job="nexus-gateway",result="error"}[1m]) >= 3
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} · Repeated Redis failures. Check connectivity and rate limiter responses."
+      - alert: NexusConfigurationRefreshStale
+        expr: time() - nexus_config_last_success_timestamp_seconds{job="nexus-gateway"} > 3 * nexus_config_refresh_interval_seconds{job="nexus-gateway"}
+        for: 15s
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · Three refresh intervals missed. Check validation and database access."
+      - alert: NexusBulkheadSaturation
+        expr: nexus_backend_in_flight{job="nexus-gateway"} / nexus_bulkhead_capacity{job="nexus-gateway"} >= 0.9 or increase(nexus_bulkhead_rejections_total{job="nexus-gateway"}[1m]) >= 5
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} · Backend concurrency pressure on {{ $labels.route }} / {{ $labels.backend }}."

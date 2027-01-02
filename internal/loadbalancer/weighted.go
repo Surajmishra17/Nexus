@@ -31,7 +31,7 @@ func (wrr *WeightedRoundRobin) Select(excluded map[*Backend]bool) *Backend {
 		if excluded[backend] {
 			continue
 		}
-		if !backend.Eligible() || backend.Weight <= 0 {
+		if backend.Weight <= 0 || !backend.IsAlive() || !backend.Breaker.Selectable() {
 			wrr.current[i] = 0
 			continue
 		}

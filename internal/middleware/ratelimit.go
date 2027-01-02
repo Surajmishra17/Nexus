@@ -2,13 +2,14 @@ package middleware
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"time"
 
 	"nexus/internal/auth"
+	obs "nexus/internal/observability"
 	"nexus/internal/ratelimiter"
 )
 
@@ -41,9 +42,17 @@ func RateLimitWith(scope string, policy func(auth.Client) (ratelimiter.Limiter, 
 				}
 
 				// Select rate limiter based on subscription plan.
+				start := time.Now()
+				record := func(result string) {
+					if x := obs.From(r.Context()); x != nil {
+						x.Metrics.LimitTime.Observe(time.Since(start).Seconds())
+						x.Route.Decisions.WithLabelValues(result).Inc()
+					}
+				}
 				limiter, capacity := policy(client)
 
 				if limiter == nil {
+					record("error")
 
 					writeError(
 						w,
@@ -69,7 +78,8 @@ func RateLimitWith(scope string, policy func(auth.Client) (ratelimiter.Limiter, 
 
 				if err != nil {
 
-					log.Printf("Rate limiter error: %v", err)
+					record("error")
+					slog.Error("rate limiter unavailable", "event", "limit_error")
 
 					writeError(
 						w,
@@ -96,6 +106,7 @@ func RateLimitWith(scope string, policy func(auth.Client) (ratelimiter.Limiter, 
 
 				// Reject requests if no tokens are available.
 				if !result.Allowed {
+					record("rejected")
 
 					retryAfter := int64(
 						math.Ceil(result.RetryAfter.Seconds()),
@@ -119,6 +130,7 @@ func RateLimitWith(scope string, policy func(auth.Client) (ratelimiter.Limiter, 
 					return
 				}
 
+				record("allowed")
 				// Forward the allowed request.
 				next.ServeHTTP(w, r)
 			},

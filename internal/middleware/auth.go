@@ -3,10 +3,12 @@ package middleware
 import (
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"nexus/internal/auth"
+	obs "nexus/internal/observability"
 )
 
 func writeError(
@@ -50,9 +52,21 @@ func Authenticate(
 		return http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 
+				start := time.Now()
+				record := func(result string) {
+					if x := obs.From(r.Context()); x != nil {
+						x.Metrics.AuthTime.Observe(time.Since(start).Seconds())
+						x.Metrics.Auth.WithLabelValues(result).Inc()
+					}
+				}
 				keys := r.Header.Values("X-API-Key")
 
 				if len(keys) != 1 || len(keys[0]) != 67 {
+					if len(keys) == 0 {
+						record("missing")
+					} else {
+						record("invalid")
+					}
 					unauthorized(w)
 					return
 				}
@@ -65,13 +79,15 @@ func Authenticate(
 				)
 
 				if errors.Is(err, auth.ErrInvalidAPIKey) {
+					record("invalid")
 					unauthorized(w)
 					return
 				}
 
 				if err != nil {
 
-					log.Print("Authentication store unavailable")
+					record("store_error")
+					slog.Error("authentication store unavailable", "event", "auth_error")
 
 					writeError(
 						w,
@@ -83,10 +99,12 @@ func Authenticate(
 				}
 
 				if !client.Active {
+					record("inactive")
 					unauthorized(w)
 					return
 				}
 
+				record("success")
 				ctx := auth.WithClient(
 					r.Context(),
 					client,
@@ -123,6 +141,9 @@ func Authorize(
 				}
 
 				if !client.HasPermission(permission) {
+					if x := obs.From(r.Context()); x != nil {
+						x.Route.Denied.Inc()
+					}
 
 					writeError(
 						w,

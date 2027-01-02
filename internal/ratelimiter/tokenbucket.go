@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	obs "nexus/internal/observability"
 )
 
 //go:embed tokenbucket.lua
@@ -49,6 +51,7 @@ func (tb *TokenBucket) Allow(
 	key string,
 ) (Result, error) {
 
+	start := time.Now()
 	values, err := tb.script.Run(
 		ctx,
 		tb.client,
@@ -57,6 +60,9 @@ func (tb *TokenBucket) Allow(
 		tb.refillRate,
 	).Int64Slice()
 
+	if x := obs.From(ctx); x != nil {
+		x.Metrics.Redis.Observe("token_bucket", start, err)
+	}
 	if err != nil {
 		return Result{}, err
 	}

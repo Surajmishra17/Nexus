@@ -13,6 +13,7 @@ import (
 
 	"nexus/internal/auth"
 	"nexus/internal/config"
+	obs "nexus/internal/observability"
 	"nexus/internal/resilience"
 )
 
@@ -51,6 +52,7 @@ func TestPoolLifecycle(t *testing.T) {
 	defer server.Close()
 	b := New(t.Context(), auth.NewMemoryStore(), &redis.Client{})
 	defer b.Close()
+	b.Metrics = obs.New(nil)
 	r := config.Route{Name: "users", Method: "GET", Path: "/api/users/{id}", Prefix: "/api", Permission: "users:read", Algorithm: "weighted_round_robin", Backends: []config.Backend{{URL: server.URL, Weight: 1}}}
 	build := func(n int) *pool {
 		s := config.Snapshot{Routes: []config.Route{r}, Plans: []config.Plan{{ID: 1, Name: "free", Capacity: n, Refill: 2}}}
@@ -65,6 +67,18 @@ func TestPoolLifecycle(t *testing.T) {
 		return w.Code
 	}
 	old := build(10)
+	checkHealth := func(value string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		b.Metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `nexus_backend_healthy{backend="`+old.backends[0].Breaker.Stats.ID+`",route="users"} `+value) {
+			t.Fatal("unexpected health metric", value)
+		}
+	}
+	checkHealth("0")
+	if old.backends[0].Breaker.Observe(old.backends[0].IsAlive()).Healthy {
+		t.Fatal("initial health")
+	}
 	if status(old) != 503 {
 		t.Fatal("unprobed backend received traffic")
 	}
@@ -76,6 +90,7 @@ func TestPoolLifecycle(t *testing.T) {
 	if status(old) != 200 || build(20) != old {
 		t.Fatal("healthy pool not reused")
 	}
+	checkHealth("1")
 	r.Backends = nil
 	empty := build(20)
 	old.backends[0].SetAlive(true)
@@ -83,11 +98,13 @@ func TestPoolLifecycle(t *testing.T) {
 		t.Fatal("disabled backend leaked or old snapshot broken")
 	}
 }
+
 func TestPolicyReload(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer server.Close()
 	b := New(t.Context(), auth.NewMemoryStore(), &redis.Client{})
 	defer b.Close()
+	b.Metrics = obs.New(nil)
 	policy := resilience.Default()
 	route := config.Route{ID: 1, Name: "users", Method: "GET", Path: "/api/users/{id}", Prefix: "/api", Permission: "users:read", Algorithm: "round_robin"}
 	m := config.NewManager(func(context.Context) (config.Snapshot, error) {

@@ -5,17 +5,21 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"nexus/internal/resilience"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/redis/go-redis/v9"
+
 	"nexus/internal/auth"
 	"nexus/internal/config"
 	"nexus/internal/loadbalancer"
+	obs "nexus/internal/observability"
 	"nexus/internal/proxy"
 	"nexus/internal/ratelimiter"
+	"nexus/internal/resilience"
 	"nexus/internal/router"
 )
 
@@ -68,6 +72,8 @@ func TestGatewayRoutes(t *testing.T) {
 		{"GET", "/api/users/42", free, 429, "Rate limit exceeded", "free/users:one"},
 	} {
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
+			metrics := obs.New(nil)
+			route := obs.NewRoute("test")
 			var bucket string
 			limiters := map[string]ratelimiter.Limiter{}
 			for _, plan := range []string{"free", "premium"} {
@@ -84,7 +90,25 @@ func TestGatewayRoutes(t *testing.T) {
 				req.Header.Set("X-API-Key", tc.key)
 			}
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, req)
+			metrics.HTTP(obs.Bind(route, mux)).ServeHTTP(w, req)
+			switch tc.status {
+			case 401:
+				result := "missing"
+				if tc.key != "" {
+					result = "invalid"
+				}
+				if testutil.ToFloat64(metrics.Auth.WithLabelValues(result)) != 1 {
+					t.Error("auth")
+				}
+			case 403:
+				if testutil.ToFloat64(route.Denied) != 1 {
+					t.Error("denial")
+				}
+			case 429:
+				if testutil.ToFloat64(route.Decisions.WithLabelValues("rejected")) != 1 {
+					t.Error("decision")
+				}
+			}
 			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) || bucket != tc.bucket {
 				t.Fatalf("got %d %q bucket %q, want %d containing %q bucket %q", w.Code, w.Body.String(), bucket, tc.status, tc.body, tc.bucket)
 			}
@@ -106,11 +130,15 @@ func TestFailoverChargesOnce(t *testing.T) {
 	p := resilience.Default()
 	p.AttemptTimeoutMS = 250
 	p.RetryBaseDelayMS = 1
+	metrics := obs.New(nil)
+	route := obs.NewRoute("users")
+	var ids [3]atomic.Value
 	var calls atomic.Int32
 	var bs []*loadbalancer.Backend
 	for i := range 3 {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
+			ids[i].Store(r.Header.Get("X-Request-ID"))
 			if r.Header.Get("X-API-Key") != "" || r.URL.RequestURI() != "/users/42?x=1" || r.Header.Get("X-Forwarded-For") == "spoof" {
 				t.Error("unsafe rewrite")
 			}
@@ -126,6 +154,7 @@ func TestFailoverChargesOnce(t *testing.T) {
 		t.Cleanup(server.Close)
 		b := loadbalancer.NewBackend(server.URL, nil, 1)
 		b.Breaker.Configure(p)
+		b.Breaker.Stats = obs.NewBackend(fmt.Sprint(i))
 		bs = append(bs, b)
 	}
 	h := proxy.NewRoute("users", "/api", p, bs, loadbalancer.NewWeightedRoundRobin(bs))
@@ -139,8 +168,36 @@ func TestFailoverChargesOnce(t *testing.T) {
 	req.Header.Set("X-API-Key", strings.Repeat("x", 67))
 	req.Header.Set("X-Forwarded-For", "spoof")
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
+	metrics.HTTP(obs.Bind(route, mux)).ServeHTTP(w, req)
+	for i, outcome := range []string{"transient_status", "timeout", "response"} {
+		if ids[i].Load() != w.Header().Get("X-Request-ID") || testutil.ToFloat64(bs[i].Breaker.Stats.Attempts.WithLabelValues(outcome)) != 1 {
+			t.Error("attempt", i)
+		}
+	}
+	if testutil.ToFloat64(metrics.Auth.WithLabelValues("success")) != 1 || testutil.ToFloat64(route.Decisions.WithLabelValues("allowed")) != 1 || testutil.ToFloat64(route.Retries.WithLabelValues("timeout")) != 1 || testutil.ToFloat64(route.Retries.WithLabelValues("transient_status")) != 1 || testutil.ToFloat64(route.Recovered) != 1 {
+		t.Error("retry accounting")
+	}
 	if w.Code != 200 || w.Body.String() != "healthy" || store.calls != 1 || tokens != 1 || calls.Load() != 3 {
 		t.Fatal(w.Code, w.Body, store.calls, tokens, calls.Load())
+	}
+}
+
+func TestRedisFailureMetric(t *testing.T) {
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
+	client.Close()
+	bucket, err := ratelimiter.NewTokenBucket(client, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := obs.New(nil)
+	m.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := bucket.Allow(r.Context(), "private-client"); err == nil {
+			t.Error("expected failure")
+		}
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(w.Body.String(), `nexus_redis_operations_total{operation="token_bucket",result="error"} 1`) || strings.Contains(w.Body.String(), "private-client") {
+		t.Fatal("redis metrics")
 	}
 }

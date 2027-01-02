@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	obs "nexus/internal/observability"
 )
 
 type State string
@@ -38,6 +40,7 @@ type CircuitBreaker struct {
 	now        func() time.Time
 	log        *slog.Logger
 	lastBusy   time.Time
+	Stats      *obs.Backend // immutable after construction
 }
 
 func New(p Policy, route, id string) *CircuitBreaker {
@@ -57,6 +60,20 @@ func (b *CircuitBreaker) Snapshot() Snapshot {
 	return b.s
 }
 
+// Observe never reserves a probe or changes the saturation log throttle.
+func (b *CircuitBreaker) Observe(healthy bool) obs.State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.s
+	state := 0
+	if s.State == Open {
+		state = 1
+	} else if s.State == HalfOpen {
+		state = 2
+	}
+	return obs.State{Healthy: healthy, Available: healthy && s.InFlight < s.Capacity && b.ready(), Circuit: state, Capacity: s.Capacity, Busy: s.InFlight}
+}
+
 func (b *CircuitBreaker) available() bool {
 	if b.s.InFlight >= b.s.Capacity {
 		if now := b.now(); now.Sub(b.lastBusy) >= 5*time.Second {
@@ -65,7 +82,21 @@ func (b *CircuitBreaker) available() bool {
 		}
 		return false
 	}
+	return b.ready()
+}
+
+func (b *CircuitBreaker) ready() bool {
 	return !b.s.Probe && (b.s.State != Open || b.now().Sub(b.s.Opened) >= time.Duration(b.policy.OpenTimeoutMS)*time.Millisecond)
+}
+
+// Selectable counts capacity refusals only during real selection.
+func (b *CircuitBreaker) Selectable() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.s.InFlight >= b.s.Capacity && b.Stats != nil {
+		b.Stats.Rejected.Inc()
+	}
+	return b.available()
 }
 
 func (b *CircuitBreaker) Available() bool {
@@ -76,6 +107,9 @@ func (b *CircuitBreaker) Available() bool {
 
 func (b *CircuitBreaker) transition(to State) {
 	b.log.Info("circuit transition", "event", "circuit_transition", "previous_state", b.s.State, "new_state", to, "failure_count", b.s.Failures)
+	if b.Stats != nil {
+		b.Stats.Transitions.WithLabelValues(string(b.s.State), string(to)).Inc()
+	}
 	b.generation++
 	b.s.State = to
 	b.s.Successes = 0
@@ -98,6 +132,9 @@ func (b *CircuitBreaker) Acquire() *Permit {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.available() {
+		if b.s.InFlight >= b.s.Capacity && b.Stats != nil {
+			b.Stats.Rejected.Inc()
+		}
 		return nil
 	}
 	if b.s.State == Open {

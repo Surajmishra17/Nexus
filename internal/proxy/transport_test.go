@@ -147,13 +147,13 @@ func TestStreamLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Minute)
-		if upstream.Err() != nil || bs[0].Breaker.Snapshot().InFlight != 1 || raw.closed != 0 {
+		if upstream.Err() != nil || bs[0].Breaker.Observe(true).Busy != 1 || bs[0].Breaker.Snapshot().InFlight != 1 || raw.closed != 0 {
 			t.Fatal("premature cleanup")
 		}
 		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		resp.Body.Close()
-		if string(data) != "slow" || err != nil || upstream.Err() == nil || raw.closed != 1 || bs[0].Breaker.Snapshot().InFlight != 0 {
+		if string(data) != "slow" || err != nil || upstream.Err() == nil || raw.closed != 1 || bs[0].Breaker.Observe(true).Busy != 0 || bs[0].Breaker.Snapshot().InFlight != 0 {
 			t.Fatal("stream cleanup")
 		}
 	})
