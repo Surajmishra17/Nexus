@@ -16,7 +16,7 @@ import (
 )
 
 func fixture() Snapshot {
-	return Snapshot{[]Plan{{1, "free", 10, 2}}, []Route{{1, resilience.Default(), "users", "GET", "/api/users/{id}", "/api", "users:read", "round_robin", []Backend{{"http://localhost:8081", 1}}}}}
+	return Snapshot{0, []Plan{{1, "free", 10, 2}}, []Route{{1, resilience.Default(), "users", "GET", "/api/users/{id}", "/api", "users:read", "round_robin", []Backend{{"http://localhost:8081", 1}}}}}
 }
 
 func TestValidation(t *testing.T) {

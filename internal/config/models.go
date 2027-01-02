@@ -3,8 +3,9 @@ package config
 import "nexus/internal/resilience"
 
 type Snapshot struct {
-	Plans  []Plan
-	Routes []Route
+	Revision int64
+	Plans    []Plan
+	Routes   []Route
 }
 type Plan struct {
 	ID       int64

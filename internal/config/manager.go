@@ -33,15 +33,19 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result := "error"
+	start := time.Now()
 	defer func() {
 		if m.Metrics != nil {
 			m.Metrics.Reload.WithLabelValues(result).Inc()
 			if result == "success" || result == "unchanged" {
 				m.Metrics.LastSuccess.SetToCurrentTime()
+				m.Metrics.AppliedRevision.Set(float64(m.current.Load().config.Revision))
+				m.Metrics.RefreshFailed.Set(0)
+			} else {
+				m.Metrics.RefreshFailed.Set(1)
 			}
 		}
 	}()
-	start := time.Now()
 	s, err := m.load(ctx)
 	if m.Metrics != nil {
 		m.Metrics.Postgres.Observe("refresh_configuration", start, err)

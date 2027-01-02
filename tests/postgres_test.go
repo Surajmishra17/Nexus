@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nexus/internal/auth"
 	"nexus/internal/config"
@@ -19,6 +20,9 @@ import (
 )
 
 func TestPostgres(t *testing.T) {
+	withDatabase(t, testGateway)
+}
+func withDatabase(t *testing.T, run func(*testing.T, context.Context, *pgxpool.Pool)) {
 	raw := os.Getenv("POSTGRES_TEST_URL")
 	if raw == "" {
 		t.Skip("POSTGRES_TEST_URL not configured")
@@ -71,9 +75,12 @@ func TestPostgres(t *testing.T) {
 	if !errors.Is(m.Up(), migrate.ErrNoChange) {
 		t.Fatal("repeated migration")
 	}
-	if v, dirty, err := m.Version(); v != 3 || dirty || err != nil {
+	if v, dirty, err := m.Version(); v != 4 || dirty || err != nil {
 		t.Fatal(v, dirty, err)
 	}
+	run(t, ctx, db)
+}
+func testGateway(t *testing.T, ctx context.Context, db *pgxpool.Pool) {
 	a, b, c := auth.HashAPIKey("a"), auth.HashAPIKey("b"), auth.HashAPIKey("c")
 	seed := func() {
 		if err := store.Seed(ctx, db, strings.ToUpper(a), b); err != nil {

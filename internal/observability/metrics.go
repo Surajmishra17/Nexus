@@ -65,6 +65,7 @@ type Metrics struct {
 	AuthTime, LimitTime                                           p.Observer
 	Redis, Postgres                                               operation
 	LastSuccess, Interval, ActiveRoutes, ActiveBackends, InFlight p.Gauge
+	AppliedRevision, RefreshFailed                                p.Gauge
 	public                                                        map[string]*Route
 	live                                                          atomic.Pointer[[]p.Collector]
 }
@@ -72,19 +73,21 @@ type Metrics struct {
 func New(pool *pgxpool.Pool) *Metrics {
 	g := new(group)
 	m := &Metrics{
-		Registry:       p.NewRegistry(),
-		Auth:           g.counter("auth_attempts", "result"),
-		AuthTime:       g.duration("auth").WithLabelValues(),
-		LimitTime:      g.duration("rate_limit").WithLabelValues(),
-		Redis:          g.ops("redis"),
-		Postgres:       g.ops("postgres"),
-		Reload:         g.counter("config_reload", "result"),
-		LastSuccess:    g.gauge("config_last_success_timestamp_seconds"),
-		Interval:       g.gauge("config_refresh_interval_seconds"),
-		ActiveRoutes:   g.gauge("config_active_routes"),
-		ActiveBackends: g.gauge("config_active_backends"),
-		InFlight:       g.gauge("http_requests_in_flight"),
-		public:         map[string]*Route{},
+		Registry:        p.NewRegistry(),
+		Auth:            g.counter("auth_attempts", "result"),
+		AuthTime:        g.duration("auth").WithLabelValues(),
+		LimitTime:       g.duration("rate_limit").WithLabelValues(),
+		Redis:           g.ops("redis"),
+		Postgres:        g.ops("postgres"),
+		Reload:          g.counter("config_reload", "result"),
+		LastSuccess:     g.gauge("config_last_success_timestamp_seconds"),
+		AppliedRevision: g.gauge("config_applied_revision"),
+		RefreshFailed:   g.gauge("config_refresh_failed"),
+		Interval:        g.gauge("config_refresh_interval_seconds"),
+		ActiveRoutes:    g.gauge("config_active_routes"),
+		ActiveBackends:  g.gauge("config_active_backends"),
+		InFlight:        g.gauge("http_requests_in_flight"),
+		public:          map[string]*Route{},
 	}
 	if pool != nil {
 		for name, read := range map[string]func(*pgxpool.Stat) int32{

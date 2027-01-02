@@ -1,5 +1,7 @@
 # Nexus API Gateway
 
+Day 9 adds [Nexus Console and the management API](docs/day9-admin-console.md). Apply migration 4 before starting the updated gateway. The dashboard runs on localhost port 3000 and the private control plane on loopback port 9091. Existing keys stay valid. No reseeding is required.
+
 Day 8 adds [observability and a Windows demo guide](docs/day8-observability.md). The gateway serves Prometheus metrics separately at http://127.0.0.1:2112/metrics and writes JSON logs with a fresh X-Request-ID for each request. Give a second gateway its own listener with `-metrics-addr 127.0.0.1:2113`.
 
 After starting the services below, use a separate PowerShell terminal to start the optional monitoring stack.
@@ -16,7 +18,7 @@ Nexus routes requests to Go user and order services. It checks API keys and perm
 
 Day 6 stores credentials, plans, permissions and routes in PostgreSQL 16. See the [Day 6 guide](docs/day6-postgresql.md) for diagrams, SQL changes, rollback precautions, two gateways and integration tests.
 
-Day 7 adds per-backend circuit breakers, concurrency limits and safe failover. The [resilience guide](docs/day7-resilience.md) includes diagrams, the route policy reference, isolated failure simulations and interview practice. For an existing Day 6 installation, run `go run ./cmd/migrate up` and `go run ./cmd/migrate version` before starting the gateway. Expect version 3 with dirty=false. Keep existing keys and skip generation and seeding.
+Day 7 adds per-backend circuit breakers, concurrency limits and safe failover. The [resilience guide](docs/day7-resilience.md) includes diagrams, the route policy reference, isolated failure simulations and interview practice. For an existing Day 6 installation, run `go run ./cmd/migrate up` and `go run ./cmd/migrate version` before starting the gateway. Expect version 4 with dirty=false for Day 9. Keep existing keys and skip generation and seeding.
 
 Bodyless GET and HEAD requests can try up to three distinct healthy instances within six seconds. Each attempt has two seconds to receive headers. Orders use one direct instance with zero retries. The gateway checks /health on all instances including orders. Use `-fail-status=503` or `-delay=5s` on a local user-service instance to exercise failover.
 
